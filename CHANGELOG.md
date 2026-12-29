@@ -2,6 +2,13 @@
 
 本项目的重要变更记录在此文件中。版本号遵循语义化版本。
 
+## [0.4.9] - 2026-12-29
+
+### 修复
+
+- 启动时遇到快捷键冲突，ait 会继续运行并直接打开对应的设置页。可以更换组合键，也可以禁用外译快捷键。未冲突的快捷键仍可正常使用。
+- 保存时若新快捷键被占用，保留原有快捷键并重新打开对应设置页。解除占用后，即使不修改组合键，点击保存也会重试注册。
+
 ## [0.4.8] - 2026-12-29
 
 ### 新增
@@ -123,6 +130,7 @@
 - README 不再写死具体附件版本号。
 - Release 页面自动包含实际变更记录，而不是固定模板。
 
+[0.4.9]: https://github.com/aitsuki/ait/releases/tag/v0.4.9
 [0.4.8]: https://github.com/aitsuki/ait/releases/tag/v0.4.8
 [0.4.7]: https://github.com/aitsuki/ait/releases/tag/v0.4.7
 [0.4.6]: https://github.com/aitsuki/ait/releases/tag/v0.4.6

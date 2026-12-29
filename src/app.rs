@@ -76,19 +76,6 @@ pub enum HotkeyAction {
     TranslateSelection,
 }
 
-pub fn startup_hotkey_failure_message(hotkey: &str, error: &str) -> String {
-    format!(
-        "快捷键 {hotkey} 注册失败，可能已被其他程序占用。ait 已继续启动，但选区翻译快捷键暂不可用，请在设置中更换快捷键。{error}"
-    )
-}
-
-pub fn hotkey_registration_failure_message(current_hotkey: Option<&str>, error: &str) -> String {
-    match current_hotkey {
-        Some(_) => format!("快捷键注册失败，请换一个组合键；当前仍使用原来的快捷键。{error}"),
-        None => format!("快捷键注册失败，请换一个组合键；当前没有可用的全局快捷键。{error}"),
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TranslationRequestKind {
     Selection,
@@ -178,41 +165,32 @@ fn run_platform() -> Result<()> {
     let store = SettingsStore::new(settings_dir.clone());
     let settings = store.load().unwrap_or_else(|_| AppSettings::default());
     crate::ui::theme::set_mode(settings.theme);
-    let configured_hotkey_text = settings.hotkey.clone();
     let mut runtime_state = AppRuntimeState::new(settings);
     let _tray = TrayIcon::create()?;
     let mut translation_window = TranslationWindow::new()?;
     let mut outbound = None;
     let mut hotkeys = GlobalHotkeys::default();
-    let startup_hotkey_error = hotkeys.replace(Some(&configured_hotkey_text), None).err();
-    let outbound_key = &runtime_state.settings().outbound_hotkey;
-    if let Err(error) = hotkeys.replace(None, Some(outbound_key)) {
-        show_runtime_message(
-            translation_window.hwnd(),
-            "外译快捷键不可用",
-            &format!(
-                "无法注册 {outbound_key}，请在外译设置中更换快捷键。仍可通过托盘打开外译。{error}"
-            ),
-        );
-    }
+    let mut hotkey_issues = hotkeys.register_missing(runtime_state.settings());
     let mut next_translation_request_id = 1_usize;
     translation_window.set_layout(&runtime_state.settings().window)?;
     translation_window
         .refresh_profiles(runtime_state.settings(), runtime_state.active_profile_id())?;
 
-    if let Some(error) = startup_hotkey_error {
-        show_runtime_message(
-            translation_window.hwnd(),
-            "快捷键不可用",
-            &startup_hotkey_failure_message(&configured_hotkey_text, &error.to_string()),
-        );
-        if let Err(err) = handle_app_command(
-            crate::command::AppCommand::OpenSettings,
-            runtime_state.settings(),
-            translation_window.hwnd(),
+    // Never block startup behind a modal warning owned by a hidden window.
+    let owner = translation_window.hwnd();
+    let open_settings = |settings: &AppSettings, issues| {
+        if let Err(err) = crate::ui::settings_window::SettingsWindow::open_with_hotkey_issues(
+            settings, owner, issues,
         ) {
-            tracing::warn!(error = %err, "open settings after hotkey registration failure failed");
+            show_runtime_message(
+                owner,
+                "无法打开设置",
+                &format!("{err}\n配置文件：{}", store.path().display()),
+            );
         }
+    };
+    if hotkey_issues.selection || hotkey_issues.outbound {
+        open_settings(runtime_state.settings(), hotkey_issues);
     }
     // A thread-message timer reuses the UI loop without a waiting worker thread.
     let update_timer = unsafe { SetTimer(None, 0, 6 * 60 * 60 * 1000, None) };
@@ -278,11 +256,7 @@ fn run_platform() -> Result<()> {
                         );
                     }
                     TrayAction::OpenSettings => {
-                        let _ = handle_app_command(
-                            crate::command::AppCommand::OpenSettings,
-                            runtime_state.settings(),
-                            translation_window.hwnd(),
-                        );
+                        open_settings(runtime_state.settings(), hotkey_issues);
                     }
                     #[cfg(not(feature = "portable"))]
                     TrayAction::OpenLogDirectory => {
@@ -406,7 +380,8 @@ fn run_platform() -> Result<()> {
                             .then_some(settings.hotkey.as_str());
                         let outbound_key = (settings.outbound_hotkey != previous.outbound_hotkey)
                             .then_some(settings.outbound_hotkey.as_str());
-                        if let Err(error) = hotkeys.replace(selection_key, outbound_key) {
+                        if let Err(rejected) = hotkeys.replace(selection_key, outbound_key) {
+                            let attempted = settings.clone();
                             settings.hotkey.clone_from(&previous.hotkey);
                             settings
                                 .outbound_hotkey
@@ -414,12 +389,9 @@ fn run_platform() -> Result<()> {
                             if let Err(err) = store.save(&settings) {
                                 tracing::warn!(error = %err, "rollback hotkeys failed");
                             }
-                            show_runtime_message(
-                                translation_window.hwnd(),
-                                "快捷键注册失败",
-                                &format!("快捷键未更改，请换一个组合键。{error}"),
-                            );
+                            open_settings(&attempted, rejected);
                         }
+                        hotkey_issues = hotkeys.register_missing(&settings);
                         runtime_state.replace_settings(settings);
                         crate::ui::theme::set_mode(runtime_state.settings().theme);
                         if let Some(window) = &mut outbound {

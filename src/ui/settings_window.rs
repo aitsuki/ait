@@ -634,6 +634,14 @@ impl SettingsWindow {
         settings: &AppSettings,
         owner_hwnd: windows::Win32::Foundation::HWND,
     ) -> Result<()> {
+        Self::open_with_hotkey_issues(settings, owner_hwnd, Default::default())
+    }
+
+    pub(crate) fn open_with_hotkey_issues(
+        settings: &AppSettings,
+        owner_hwnd: windows::Win32::Foundation::HWND,
+        issues: crate::hotkey::HotkeyIssues,
+    ) -> Result<()> {
         use windows::Win32::Foundation::GetLastError;
         use windows::Win32::Graphics::Gdi::{
             GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -756,7 +764,12 @@ impl SettingsWindow {
             let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, settings_ptr as isize);
 
             create_settings_tabs(hwnd)?;
-            create_section_title(hwnd, "启动与快捷键", 18, 74, 240, ID_STARTUP_TITLE)?;
+            let startup_title = match (issues.selection, issues.outbound) {
+                (true, true) => "选区翻译和外译快捷键均不可用，请在「常规」和「外译」中分别更换",
+                (true, false) => "选区翻译快捷键不可用，请更换组合键或解除占用后保存",
+                _ => "启动与快捷键",
+            };
+            create_section_title(hwnd, startup_title, 18, 74, 668, ID_STARTUP_TITLE)?;
             create_section_title(hwnd, "翻译窗口", 18, 154, 240, ID_WINDOW_TITLE)?;
             create_section_title(hwnd, "本地词典", 18, 320, 240, ID_DICTIONARY_TITLE)?;
             create_static_with_id(
@@ -1101,7 +1114,7 @@ impl SettingsWindow {
                 layout.update_action.height,
                 ID_CHECK_UPDATE,
             )?;
-            outbound::create_page(hwnd, settings)?;
+            outbound::create_page(hwnd, settings, issues.outbound)?;
             create_button(
                 hwnd,
                 "保存",
@@ -1120,6 +1133,14 @@ impl SettingsWindow {
                 layout.cancel_action.height,
                 ID_CANCEL,
             )?;
+            let focus = if issues.selection {
+                Some(hotkey_edit)
+            } else if issues.outbound {
+                SetWindowLongPtrW(hwnd, SETTINGS_PAGE_SLOT, 2);
+                Some(control(control(hwnd, outbound::PAGE)?, ID_HOTKEY)?)
+            } else {
+                None
+            };
             refresh_settings_page(hwnd)?;
             {
                 let mut registry = settings_window_registry().lock().unwrap();
@@ -1128,6 +1149,10 @@ impl SettingsWindow {
             std::mem::forget(init_guard);
             crate::ui::theme::initialize_window(hwnd);
             let _ = ShowWindow(hwnd, SW_SHOW);
+            if let Some(edit) = focus {
+                let _ = SetForegroundWindow(hwnd);
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(edit));
+            }
         }
 
         tracing::info!(?view_model, "open settings window");

@@ -32,7 +32,7 @@ struct EmptyDialog {
     title: u16,
 }
 
-pub(super) fn create_page(parent: HWND, settings: &AppSettings) -> Result<()> {
+pub(super) fn create_page(parent: HWND, settings: &AppSettings, hotkey_issue: bool) -> Result<()> {
     let mut template = EmptyDialog::default();
     template.header.style = WS_CHILD.0 | DS_CONTROL as u32;
     template.header.dwExtendedStyle = WS_EX_CONTROLPARENT.0;
@@ -50,7 +50,12 @@ pub(super) fn create_page(parent: HWND, settings: &AppSettings) -> Result<()> {
             .map_err(|err| AppError::Windows(format!("设置外译页面尺寸失败: {err}")))?;
         page
     };
-    create_section_title(page, "外译快捷键", 0, 4, 180, 0)?;
+    let title = if hotkey_issue {
+        "外译快捷键不可用，请更换组合键或点击「禁用」后保存"
+    } else {
+        "外译快捷键"
+    };
+    create_section_title(page, title, 0, 4, 668, 0)?;
     let edit = create_edit(
         page,
         &settings.outbound_hotkey,
