@@ -62,6 +62,12 @@ const ID_GENERAL_TAB: i32 = 3126;
 #[cfg(windows)]
 const ID_SERVICE_TAB: i32 = 3135;
 #[cfg(windows)]
+mod outbound;
+#[cfg(windows)]
+const ID_OUTBOUND_TAB: i32 = 3138;
+#[cfg(windows)]
+const TABS: [i32; 3] = [ID_GENERAL_TAB, ID_SERVICE_TAB, ID_OUTBOUND_TAB];
+#[cfg(windows)]
 const ID_THEME: i32 = 3136;
 #[cfg(windows)]
 const ID_THEME_LABEL: i32 = 3137;
@@ -1095,6 +1101,7 @@ impl SettingsWindow {
                 layout.update_action.height,
                 ID_CHECK_UPDATE,
             )?;
+            outbound::create_page(hwnd, settings)?;
             create_button(
                 hwnd,
                 "保存",
@@ -1316,6 +1323,15 @@ fn create_settings_tabs(hwnd: windows::Win32::Foundation::HWND) -> Result<()> {
         crate::ui::theme::CONTROL_HEIGHT,
         ID_SERVICE_TAB as isize,
     )?;
+    create_button(
+        hwnd,
+        "外译",
+        266,
+        SETTINGS_MARGIN,
+        104,
+        crate::ui::theme::CONTROL_HEIGHT,
+        ID_OUTBOUND_TAB as isize,
+    )?;
     Ok(())
 }
 
@@ -1332,9 +1348,9 @@ fn refresh_settings_page(hwnd: windows::Win32::Foundation::HWND) -> Result<()> {
         GWLP_USERDATA, GetWindowLongPtrW, SW_HIDE, SW_SHOW, ShowWindow,
     };
 
-    let services = service_page_selected(hwnd);
-    for (id, selected) in [(ID_GENERAL_TAB, !services), (ID_SERVICE_TAB, services)] {
-        let role = if selected {
+    let page = unsafe { GetWindowLongPtrW(hwnd, SETTINGS_PAGE_SLOT) } as usize;
+    for (index, id) in TABS.into_iter().enumerate() {
+        let role = if index == page {
             crate::ui::button::ButtonRole::SelectedTab
         } else {
             crate::ui::button::ButtonRole::Ghost
@@ -1366,8 +1382,9 @@ fn refresh_settings_page(hwnd: windows::Win32::Foundation::HWND) -> Result<()> {
         ID_SET_DEFAULT as i32,
     ];
     for (ids, visible) in [
-        (&general_controls[..], !services),
-        (&service_controls[..], services),
+        (&general_controls[..], page == 0),
+        (&service_controls[..], page == 1),
+        (&[outbound::PAGE][..], page == 2),
     ] {
         for &id in ids {
             unsafe {
@@ -1477,13 +1494,14 @@ pub(crate) fn handle_dialog_message(
         let focused = unsafe { GetFocus() };
         let focused_id = unsafe { windows::Win32::UI::WindowsAndMessaging::GetDlgCtrlID(focused) };
         let key = msg.wParam.0 as u16;
-        if matches!(focused_id, ID_GENERAL_TAB | ID_SERVICE_TAB)
+        if let Some(index) = TABS.iter().position(|&id| id == focused_id)
             && [VK_LEFT.0, VK_RIGHT.0, VK_HOME.0, VK_END.0].contains(&key)
         {
-            let target = if key == VK_LEFT.0 || key == VK_HOME.0 {
-                ID_GENERAL_TAB
-            } else {
-                ID_SERVICE_TAB
+            let target = match key {
+                k if k == VK_HOME.0 => ID_GENERAL_TAB,
+                k if k == VK_END.0 => ID_OUTBOUND_TAB,
+                k if k == VK_LEFT.0 => TABS[index.saturating_sub(1)],
+                _ => TABS[(index + 1).min(TABS.len() - 1)],
             };
             if let Ok(button) = control(hwnd, target) {
                 unsafe {
@@ -1497,7 +1515,7 @@ pub(crate) fn handle_dialog_message(
         let command = match key {
             key if key == VK_RETURN.0 => {
                 let id = focused_id;
-                if crate::ui::button::is_owner_draw_button(id as usize)
+                if settings_button_role(id as usize).is_some()
                     || crate::ui::checkbox::is_modern_checkbox(id as usize)
                 {
                     if !unsafe { IsWindowEnabled(focused).as_bool() } {
@@ -1513,7 +1531,17 @@ pub(crate) fn handle_dialog_message(
         };
         if let Some(command) = command {
             unsafe {
-                let _ = PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(command as usize), LPARAM(0));
+                let target = if outbound::is_action(command as usize) {
+                    control(hwnd, outbound::PAGE).unwrap_or(hwnd)
+                } else {
+                    hwnd
+                };
+                let _ = PostMessageW(
+                    Some(target),
+                    WM_COMMAND,
+                    WPARAM(command as usize),
+                    LPARAM(0),
+                );
             }
             return true;
         }
@@ -1575,15 +1603,11 @@ unsafe extern "system" fn default_wnd_proc(
     if msg == WM_COMMAND {
         let command = wparam.0 & 0xffff;
         let notification = (wparam.0 >> 16) & 0xffff;
-        if matches!(command as i32, ID_GENERAL_TAB | ID_SERVICE_TAB)
+        if let Some(index) = TABS.iter().position(|&id| id == command as i32)
             && notification == windows::Win32::UI::WindowsAndMessaging::BN_CLICKED as usize
         {
             unsafe {
-                SetWindowLongPtrW(
-                    hwnd,
-                    SETTINGS_PAGE_SLOT,
-                    isize::from(command == ID_SERVICE_TAB as usize),
-                );
+                SetWindowLongPtrW(hwnd, SETTINGS_PAGE_SLOT, index as isize);
             }
             if let Err(err) = refresh_settings_page(hwnd) {
                 tracing::warn!(error = %err, "switch settings page failed");
@@ -1847,6 +1871,8 @@ unsafe fn save_settings_from_window(hwnd: windows::Win32::Foundation::HWND) -> R
     });
     let api_key = read_control_text(hwnd, ID_API_KEY)?;
     let api_key_update = settings_api_key_update_from_input(existing_encrypted_api_key, &api_key);
+    let hotkey = read_control_text(hwnd, ID_HOTKEY)?;
+    settings.outbound_hotkey = outbound::validated_hotkey(hwnd, &hotkey)?;
     let auto_start_enabled = is_checkbox_checked(hwnd, ID_AUTO_START)?;
     apply_settings_detail_update(
         settings,
@@ -1860,7 +1886,7 @@ unsafe fn save_settings_from_window(hwnd: windows::Win32::Foundation::HWND) -> R
             timeout_secs: read_control_text(hwnd, ID_TIMEOUT)?
                 .parse::<u64>()
                 .unwrap_or(30),
-            hotkey: read_control_text(hwnd, ID_HOTKEY)?,
+            hotkey,
             copy_wait_ms: settings.clipboard_capture.copy_wait_ms,
             auto_start_enabled,
         },
@@ -2778,6 +2804,18 @@ fn create_listbox(
 }
 
 #[cfg(windows)]
+fn settings_button_role(id: usize) -> Option<crate::ui::button::ButtonRole> {
+    use crate::ui::button::ButtonRole;
+    if id == ID_OUTBOUND_TAB as usize {
+        Some(ButtonRole::Ghost)
+    } else if outbound::is_action(id) {
+        Some(ButtonRole::Secondary)
+    } else {
+        crate::ui::button::button_role_for_control(id)
+    }
+}
+
+#[cfg(windows)]
 fn create_button(
     parent: windows::Win32::Foundation::HWND,
     text: &str,
@@ -2788,8 +2826,8 @@ fn create_button(
     id: isize,
 ) -> Result<windows::Win32::Foundation::HWND> {
     use windows::Win32::UI::WindowsAndMessaging::{BS_OWNERDRAW, BS_PUSHBUTTON, WINDOW_STYLE};
-    let owner_draw = crate::ui::button::is_owner_draw_button(id as usize);
-    let style = if owner_draw {
+    let role = settings_button_role(id as usize);
+    let style = if role.is_some() {
         WINDOW_STYLE((BS_PUSHBUTTON | BS_OWNERDRAW) as u32)
     } else {
         WINDOW_STYLE(BS_PUSHBUTTON as u32)
@@ -2804,14 +2842,10 @@ fn create_button(
         height,
         id,
         style,
-        crate::ui::button::button_uses_native_border(id as usize),
+        role.is_none(),
     )?;
-    if owner_draw {
-        crate::ui::button::install_owner_draw_button_hover(
-            hwnd,
-            crate::ui::button::button_role_for_control(id as usize)
-                .expect("owner-draw button must have a semantic role"),
-        )?;
+    if let Some(role) = role {
+        crate::ui::button::install_owner_draw_button_hover(hwnd, role)?;
     }
     Ok(hwnd)
 }

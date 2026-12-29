@@ -76,6 +76,22 @@ pub fn background_brush(readonly: bool, disabled: bool) -> HBRUSH {
     )
 }
 
+// Owner-drawn controls need the parent's canvas around their rounded edges.
+pub(super) const WM_CANVAS_BRUSH: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 70;
+
+pub(super) fn canvas_brush(child: HWND) -> HBRUSH {
+    use windows::Win32::UI::WindowsAndMessaging::{GetParent, SendMessageW};
+    unsafe {
+        if let Ok(parent) = GetParent(child) {
+            let brush = SendMessageW(parent, WM_CANVAS_BRUSH, None, None);
+            if brush.0 != 0 {
+                return HBRUSH(brush.0 as _);
+            }
+        }
+    }
+    surface_brush()
+}
+
 pub fn surface_brush() -> HBRUSH {
     background_brush(false, false)
 }

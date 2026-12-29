@@ -130,6 +130,7 @@ impl Hotkey {
 #[cfg(windows)]
 pub struct RegisteredHotkey {
     id: i32,
+    key: Hotkey,
 }
 
 #[cfg(windows)]
@@ -140,7 +141,70 @@ impl RegisteredHotkey {
             RegisterHotKey(None, id, hotkey.win32_modifiers(), hotkey.win32_vk())
                 .map_err(|err| AppError::Hotkey(format!("注册快捷键失败: {err}")))?;
         }
-        Ok(Self { id })
+        Ok(Self { id, key: hotkey })
+    }
+}
+
+/// IDs stay with the registered combinations, even if the user swaps the actions.
+#[cfg(windows)]
+#[derive(Default)]
+pub struct GlobalHotkeys {
+    selection: Option<RegisteredHotkey>,
+    outbound: Option<RegisteredHotkey>,
+}
+
+#[cfg(windows)]
+impl GlobalHotkeys {
+    pub fn is_selection(&self, id: usize) -> bool {
+        self.selection.as_ref().is_some_and(|h| h.id as usize == id)
+    }
+
+    pub fn is_outbound(&self, id: usize) -> bool {
+        self.outbound.as_ref().is_some_and(|h| h.id as usize == id)
+    }
+
+    // Reserve new combinations before releasing either old registration. On a
+    // conflict the temporary registrations drop and both old keys keep working.
+    // None leaves an action alone, including when its startup registration failed.
+    pub fn replace(&mut self, selection: Option<&str>, outbound: Option<&str>) -> Result<()> {
+        let selection = match selection {
+            Some(text) => Some(text.parse::<Hotkey>()?),
+            None => self.selection.as_ref().map(|h| h.key),
+        };
+        let outbound = match outbound {
+            Some("") => None,
+            Some(text) => Some(text.parse::<Hotkey>()?),
+            None => self.outbound.as_ref().map(|h| h.key),
+        };
+        if selection.is_some() && selection == outbound {
+            return Err(AppError::Hotkey("外译与选区翻译快捷键重复".into()));
+        }
+        let mut free_ids = (1..=4).filter(|&id| !self.is_selection(id) && !self.is_outbound(id));
+        let mut reserve = |key: Hotkey| -> Result<Option<RegisteredHotkey>> {
+            if self
+                .selection
+                .iter()
+                .chain(&self.outbound)
+                .any(|h| h.key == key)
+            {
+                return Ok(None);
+            }
+            let id = free_ids.next().expect("two spare hotkey IDs");
+            RegisteredHotkey::register(id as i32, key)
+                .map(Some)
+                .map_err(|e| AppError::Hotkey(format!("{key}: {e}")))
+        };
+        let new_selection = selection.map(&mut reserve).transpose()?.flatten();
+        let new_outbound = outbound.map(reserve).transpose()?.flatten();
+        let mut old = [self.selection.take(), self.outbound.take()];
+        let mut reuse = |key| {
+            old.iter_mut()
+                .find(|h| h.as_ref().is_some_and(|h| h.key == key))
+                .and_then(Option::take)
+        };
+        self.selection = new_selection.or_else(|| selection.and_then(&mut reuse));
+        self.outbound = new_outbound.or_else(|| outbound.and_then(reuse));
+        Ok(())
     }
 }
 

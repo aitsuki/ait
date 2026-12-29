@@ -1,7 +1,7 @@
 use crate::error::{AppError, Result};
 use crate::translator::{
     ProviderKind, TranslationErrorKind, TranslationRequest, TranslationResponse, Translator,
-    invalid_response_error, request_error, response_snippet,
+    invalid_response_error, request_error,
 };
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -75,7 +75,7 @@ impl GoogleFreeTranslator {
                 Some(status) => {
                     AppError::Translate(format!("内置 Google 翻译失败，状态码: {status}"))
                 }
-                None => request_error(err),
+                None => request_error(err.without_url()),
             })?;
         if !status.is_success() {
             return Err(AppError::Translate(format!(
@@ -84,8 +84,7 @@ impl GoogleFreeTranslator {
         }
         let json: Value = serde_json::from_str(&body).map_err(|err| {
             invalid_response_error(format!(
-                "响应不是 JSON；content-type: {content_type}；片段: {}；解析错误: {err}",
-                response_snippet(&body)
+                "响应不是 JSON；content-type: {content_type}；解析错误: {err}"
             ))
         })?;
         let translated = parse_google_response(&json)?;

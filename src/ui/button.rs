@@ -4,6 +4,7 @@ use crate::ui::theme::{CONTROL_RADIUS, FOCUS_RING_INSET, colors};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonRole {
     Primary,
+    OutboundPrimary,
     Secondary,
     Danger,
     Ghost,
@@ -56,8 +57,15 @@ pub fn button_palette(role: ButtonRole, state: ButtonVisualState) -> ButtonPalet
         c.surface
     };
     match role {
-        ButtonRole::Primary => {
-            let background = if state.pressed {
+        ButtonRole::Primary | ButtonRole::OutboundPrimary => {
+            let background = if role == ButtonRole::OutboundPrimary {
+                match (state.pressed, state.hot, crate::ui::theme::is_dark()) {
+                    (true, _, _) => RgbColor::new(54, 88, 120),
+                    (_, true, _) => RgbColor::new(71, 110, 147),
+                    (_, _, true) => RgbColor::new(66, 107, 145),
+                    _ => RgbColor::new(96, 125, 148),
+                }
+            } else if state.pressed {
                 c.primary_pressed
             } else if state.hot {
                 c.primary_hover
@@ -166,7 +174,11 @@ pub(crate) unsafe fn draw_owner_draw_button(
     // Owner-drawn buttons can retain native pixels outside the rounded shape.
     // Clear all four corners on every repaint, including after a theme change.
     unsafe {
-        let _ = FillRect(hdc, &rect, crate::ui::theme::surface_brush());
+        let _ = FillRect(
+            hdc,
+            &rect,
+            super::theme_windows::canvas_brush(draw_item.hwndItem),
+        );
     }
     let background = unsafe { CreateSolidBrush(palette.background.colorref()) };
 

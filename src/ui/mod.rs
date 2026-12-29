@@ -12,6 +12,8 @@ pub mod font;
 pub(crate) mod icon;
 #[cfg(windows)]
 pub mod listbox;
+#[cfg(windows)]
+pub mod outbound;
 pub mod settings_window;
 pub mod theme;
 #[cfg(windows)]

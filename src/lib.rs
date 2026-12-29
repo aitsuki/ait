@@ -6,8 +6,11 @@ pub mod config;
 pub mod dictionary;
 pub mod error;
 pub mod hotkey;
+pub mod languages;
 #[cfg(not(feature = "portable"))]
 pub mod logging;
+#[cfg(windows)]
+mod outbound;
 pub mod paths;
 pub mod secret;
 #[cfg(windows)]

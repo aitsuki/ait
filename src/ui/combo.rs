@@ -245,7 +245,7 @@ unsafe fn draw_modern_combo(
     }
     // Also clear any native selection-area pixels below the custom frame.
     unsafe {
-        FillRect(hdc, &rect, crate::ui::theme::surface_brush());
+        FillRect(hdc, &rect, super::theme_windows::canvas_brush(hwnd));
     }
     let frame = runtime_combo_frame_rect(rect.left, rect.top, rect.right);
     rect.left = frame.left;
@@ -964,12 +964,6 @@ unsafe extern "system" fn modern_combo_subclass_proc(
         }
     }
 
-    if msg == WM_SIZE {
-        unsafe {
-            apply_modern_combo_visible_region(hwnd);
-        }
-    }
-
     if msg == WM_NCDESTROY {
         set_combo_dropped(hwnd, false);
         set_combo_hot(hwnd, false);
@@ -980,6 +974,12 @@ unsafe extern "system" fn modern_combo_subclass_proc(
     }
 
     let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    // Native layout/theme changes can reset the visible selection area.
+    if msg == WM_SIZE || msg == windows::Win32::UI::WindowsAndMessaging::WM_THEMECHANGED {
+        unsafe {
+            apply_modern_combo_visible_region(hwnd);
+        }
+    }
     use windows::Win32::UI::WindowsAndMessaging::{
         CB_SETCURSEL, CB_SHOWDROPDOWN, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
     };

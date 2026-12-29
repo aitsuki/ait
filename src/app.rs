@@ -78,7 +78,7 @@ pub enum HotkeyAction {
 
 pub fn startup_hotkey_failure_message(hotkey: &str, error: &str) -> String {
     format!(
-        "快捷键 {hotkey} 注册失败，可能已被其他程序占用。ait 已继续启动，但全局快捷键暂不可用，请在设置中更换快捷键。{error}"
+        "快捷键 {hotkey} 注册失败，可能已被其他程序占用。ait 已继续启动，但选区翻译快捷键暂不可用，请在设置中更换快捷键。{error}"
     )
 }
 
@@ -106,6 +106,7 @@ pub fn hotkey_action(is_translation_window_foreground: bool) -> HotkeyAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     ShowTranslationWindow,
+    ShowOutbound,
     OpenSettings,
     #[cfg(not(feature = "portable"))]
     OpenLogDirectory,
@@ -118,6 +119,7 @@ pub enum TrayAction {
 pub fn tray_action_from_menu_id(menu_id: usize) -> TrayAction {
     match menu_id {
         crate::ui::tray::MENU_SHOW_TRANSLATION_WINDOW => TrayAction::ShowTranslationWindow,
+        crate::ui::tray::MENU_SHOW_OUTBOUND => TrayAction::ShowOutbound,
         crate::ui::tray::MENU_SETTINGS => TrayAction::OpenSettings,
         #[cfg(not(feature = "portable"))]
         crate::ui::tray::MENU_OPEN_LOG_DIRECTORY => TrayAction::OpenLogDirectory,
@@ -164,7 +166,7 @@ fn run_platform() -> Result<()> {
 #[cfg(windows)]
 fn run_platform() -> Result<()> {
     use crate::config::{AppSettings, SettingsStore};
-    use crate::hotkey::{Hotkey, RegisteredHotkey};
+    use crate::hotkey::GlobalHotkeys;
     use crate::ui::translate_window::TranslationWindow;
     use crate::ui::tray::TrayIcon;
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -180,29 +182,19 @@ fn run_platform() -> Result<()> {
     let mut runtime_state = AppRuntimeState::new(settings);
     let _tray = TrayIcon::create()?;
     let mut translation_window = TranslationWindow::new()?;
-    let mut registered_hotkey_id = 1;
-    let mut registered_hotkey_text = None;
-    let mut startup_hotkey_error = None;
-    let startup_registration = configured_hotkey_text.parse::<Hotkey>().and_then(|hotkey| {
-        let normalized_hotkey = hotkey.to_string();
-        RegisteredHotkey::register(registered_hotkey_id, hotkey)
-            .map(|registered| (registered, normalized_hotkey))
-    });
-    let mut _registered_hotkey = match startup_registration {
-        Ok((value, normalized_hotkey)) => {
-            registered_hotkey_text = Some(normalized_hotkey);
-            Some(value)
-        }
-        Err(err) => {
-            tracing::warn!(
-                hotkey = %configured_hotkey_text,
-                error = %err,
-                "startup hotkey registration failed; continuing without a global hotkey"
-            );
-            startup_hotkey_error = Some(err.to_string());
-            None
-        }
-    };
+    let mut outbound = None;
+    let mut hotkeys = GlobalHotkeys::default();
+    let startup_hotkey_error = hotkeys.replace(Some(&configured_hotkey_text), None).err();
+    let outbound_key = &runtime_state.settings().outbound_hotkey;
+    if let Err(error) = hotkeys.replace(None, Some(outbound_key)) {
+        show_runtime_message(
+            translation_window.hwnd(),
+            "外译快捷键不可用",
+            &format!(
+                "无法注册 {outbound_key}，请在外译设置中更换快捷键。仍可通过托盘打开外译。{error}"
+            ),
+        );
+    }
     let mut next_translation_request_id = 1_usize;
     translation_window.set_layout(&runtime_state.settings().window)?;
     translation_window
@@ -212,7 +204,7 @@ fn run_platform() -> Result<()> {
         show_runtime_message(
             translation_window.hwnd(),
             "快捷键不可用",
-            &startup_hotkey_failure_message(&configured_hotkey_text, &error),
+            &startup_hotkey_failure_message(&configured_hotkey_text, &error.to_string()),
         );
         if let Err(err) = handle_app_command(
             crate::command::AppCommand::OpenSettings,
@@ -233,10 +225,6 @@ fn run_platform() -> Result<()> {
         UpdateCheckDisplayMode::SilentWhenUpToDate,
     );
 
-    if _registered_hotkey.is_some() {
-        tracing::info!("registered hotkey {}", configured_hotkey_text);
-    }
-
     unsafe {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).into() {
@@ -252,7 +240,15 @@ fn run_platform() -> Result<()> {
                 );
                 continue;
             }
-            if msg.message == WM_HOTKEY {
+            if msg.message == WM_HOTKEY && hotkeys.is_outbound(msg.wParam.0) {
+                show_outbound(
+                    &mut outbound,
+                    runtime_state.settings(),
+                    translation_window.hwnd(),
+                );
+                continue;
+            }
+            if msg.message == WM_HOTKEY && hotkeys.is_selection(msg.wParam.0) {
                 match hotkey_action(translation_window.is_foreground()) {
                     HotkeyAction::Ignore => {
                         tracing::info!("ignore hotkey while translation window is foreground");
@@ -273,6 +269,13 @@ fn run_platform() -> Result<()> {
                 match tray_action_from_menu_id(msg.wParam.0) {
                     TrayAction::ShowTranslationWindow => {
                         let _ = translation_window.show_window();
+                    }
+                    TrayAction::ShowOutbound => {
+                        show_outbound(
+                            &mut outbound,
+                            runtime_state.settings(),
+                            translation_window.hwnd(),
+                        );
                     }
                     TrayAction::OpenSettings => {
                         let _ = handle_app_command(
@@ -398,78 +401,38 @@ fn run_platform() -> Result<()> {
             } else if msg.message == crate::ui::settings_window::WM_SETTINGS_SAVED {
                 match SettingsStore::new(settings_dir.clone()).load() {
                     Ok(mut settings) => {
-                        let next_hotkey_text = settings.hotkey.clone();
-                        if registered_hotkey_text.as_deref() != Some(next_hotkey_text.as_str()) {
-                            match next_hotkey_text.parse::<Hotkey>() {
-                                Ok(next_hotkey) => {
-                                    let next_hotkey_id =
-                                        if registered_hotkey_id == 1 { 2 } else { 1 };
-                                    match RegisteredHotkey::register(next_hotkey_id, next_hotkey) {
-                                        Ok(next_registered) => {
-                                            _registered_hotkey = Some(next_registered);
-                                            registered_hotkey_id = next_hotkey_id;
-                                            let normalized_hotkey = next_hotkey.to_string();
-                                            registered_hotkey_text =
-                                                Some(normalized_hotkey.clone());
-                                            settings.hotkey = normalized_hotkey;
-                                            if let Err(save_err) =
-                                                SettingsStore::new(settings_dir.clone())
-                                                    .save(&settings)
-                                            {
-                                                tracing::warn!(error = %save_err, "save normalized hotkey failed");
-                                            }
-                                            runtime_state.replace_settings(settings);
-                                        }
-                                        Err(err) => {
-                                            let current_hotkey = registered_hotkey_text.clone();
-                                            if let Some(current_hotkey) = current_hotkey.as_ref() {
-                                                settings.hotkey = current_hotkey.clone();
-                                                if let Err(save_err) =
-                                                    SettingsStore::new(settings_dir.clone())
-                                                        .save(&settings)
-                                                {
-                                                    tracing::warn!(error = %save_err, "rollback hotkey save failed");
-                                                }
-                                            }
-                                            show_runtime_message(
-                                                translation_window.hwnd(),
-                                                "快捷键注册失败",
-                                                &hotkey_registration_failure_message(
-                                                    current_hotkey.as_deref(),
-                                                    &err.to_string(),
-                                                ),
-                                            );
-                                            runtime_state.replace_settings(settings);
-                                        }
-                                    }
-                                }
-                                Err(err) => {
-                                    let current_hotkey = registered_hotkey_text.clone();
-                                    if let Some(current_hotkey) = current_hotkey.as_ref() {
-                                        settings.hotkey = current_hotkey.clone();
-                                        if let Err(save_err) =
-                                            SettingsStore::new(settings_dir.clone()).save(&settings)
-                                        {
-                                            tracing::warn!(error = %save_err, "rollback invalid hotkey save failed");
-                                        }
-                                    }
-                                    let message = if current_hotkey.is_some() {
-                                        format!("快捷键无效，当前仍使用原来的快捷键。{err}")
-                                    } else {
-                                        format!("快捷键无效，当前没有可用的全局快捷键。{err}")
-                                    };
-                                    show_runtime_message(
-                                        translation_window.hwnd(),
-                                        "快捷键注册失败",
-                                        &message,
-                                    );
-                                    runtime_state.replace_settings(settings);
-                                }
+                        let previous = runtime_state.settings();
+                        let selection_key = (settings.hotkey != previous.hotkey)
+                            .then_some(settings.hotkey.as_str());
+                        let outbound_key = (settings.outbound_hotkey != previous.outbound_hotkey)
+                            .then_some(settings.outbound_hotkey.as_str());
+                        if let Err(error) = hotkeys.replace(selection_key, outbound_key) {
+                            settings.hotkey.clone_from(&previous.hotkey);
+                            settings
+                                .outbound_hotkey
+                                .clone_from(&previous.outbound_hotkey);
+                            if let Err(err) = store.save(&settings) {
+                                tracing::warn!(error = %err, "rollback hotkeys failed");
                             }
-                        } else {
-                            runtime_state.replace_settings(settings);
+                            show_runtime_message(
+                                translation_window.hwnd(),
+                                "快捷键注册失败",
+                                &format!("快捷键未更改，请换一个组合键。{error}"),
+                            );
                         }
+                        runtime_state.replace_settings(settings);
                         crate::ui::theme::set_mode(runtime_state.settings().theme);
+                        if let Some(window) = &mut outbound {
+                            window.refresh(runtime_state.settings());
+                        } else if let Err(error) =
+                            crate::outbound::Draft::refresh_saved(runtime_state.settings())
+                        {
+                            show_runtime_message(
+                                translation_window.hwnd(),
+                                "更新外译草稿失败",
+                                &error.user_summary(),
+                            );
+                        }
                         if let Err(err) =
                             translation_window.set_layout(&runtime_state.settings().window)
                         {
@@ -543,7 +506,10 @@ fn run_platform() -> Result<()> {
                     }
                 }
             }
-            if translation_window.handle_dialog_message(&mut msg)
+            if outbound
+                .as_mut()
+                .is_some_and(|w| w.handle_dialog_message(&mut msg))
+                || translation_window.handle_dialog_message(&mut msg)
                 || crate::ui::settings_window::handle_dialog_message(&mut msg)
             {
                 continue;
@@ -551,11 +517,32 @@ fn run_platform() -> Result<()> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if let Some(window) = &mut outbound {
+            window.flush();
+        }
         if update_timer != 0 {
             let _ = KillTimer(None, update_timer);
         }
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn show_outbound(
+    window: &mut Option<crate::ui::outbound::OutboundWindow>,
+    settings: &crate::config::AppSettings,
+    owner: windows::Win32::Foundation::HWND,
+) {
+    if let Some(window) = window {
+        window.show();
+        return;
+    }
+    match crate::ui::outbound::OutboundWindow::new(settings) {
+        Ok(created) => window.insert(created).show(),
+        Err(error) => {
+            show_runtime_message(owner, "无法打开外译窗口", &error.user_summary());
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -839,7 +826,7 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-fn build_translator_for_profile(
+pub(crate) fn build_translator_for_profile(
     profile: &crate::config::TranslatorProfile,
 ) -> Result<Box<dyn Translator>> {
     match profile.provider {

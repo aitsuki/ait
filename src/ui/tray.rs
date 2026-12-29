@@ -9,6 +9,8 @@ pub const TRAY_WINDOW_CLASS_NAME: &str = "ait_tray_window";
 #[cfg(windows)]
 pub const MENU_SHOW_TRANSLATION_WINDOW: usize = 1001;
 #[cfg(windows)]
+pub const MENU_SHOW_OUTBOUND: usize = 1007;
+#[cfg(windows)]
 pub const MENU_SETTINGS: usize = 1002;
 #[cfg(all(windows, not(feature = "portable")))]
 pub const MENU_OPEN_LOG_DIRECTORY: usize = 1005;
@@ -148,6 +150,13 @@ unsafe extern "system" fn tray_wnd_proc(
                 MENU_SHOW_TRANSLATION_WINDOW,
                 PCWSTR(wide("显示翻译窗口").as_ptr()),
             );
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                MENU_SHOW_OUTBOUND,
+                PCWSTR(wide("显示外译窗口").as_ptr()),
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(
                 menu,
                 MF_STRING,

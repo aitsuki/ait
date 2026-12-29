@@ -192,12 +192,20 @@ pub struct AppSettings {
     pub default_profile_id: String,
     pub translator_profiles: Vec<TranslatorProfile>,
     pub hotkey: String,
+    #[serde(default = "default_outbound_hotkey")]
+    pub outbound_hotkey: String,
+    #[serde(default = "crate::languages::defaults")]
+    pub outbound_languages: Vec<String>,
     pub target_language: String,
     #[serde(default)]
     pub dictionary_enabled: bool,
     pub clipboard_capture: ClipboardCaptureSettings,
     pub window: WindowSettings,
     pub markdown: MarkdownSettings,
+}
+
+fn default_outbound_hotkey() -> String {
+    "Ctrl+Alt+W".to_string()
 }
 
 impl Default for AppSettings {
@@ -207,6 +215,8 @@ impl Default for AppSettings {
             default_profile_id: "google".to_string(),
             translator_profiles: builtin_translator_profiles(),
             hotkey: "Ctrl+Alt+E".to_string(),
+            outbound_hotkey: default_outbound_hotkey(),
+            outbound_languages: crate::languages::defaults(),
             target_language: "zh-CN".to_string(),
             dictionary_enabled: false,
             clipboard_capture: ClipboardCaptureSettings {
@@ -261,6 +271,7 @@ impl AppSettings {
 
     pub fn normalized(mut self) -> Self {
         self.window.normalize();
+        crate::languages::normalize(&mut self.outbound_languages);
         for builtin in builtin_translator_profiles() {
             if self.profile_by_id(&builtin.id).is_none() {
                 self.translator_profiles.push(builtin);
